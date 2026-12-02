@@ -95,7 +95,8 @@ data class LightState(
     val message: String? = null,
 )
 
-data class Found(val address: String, val name: String, val rssi: Int)
+/** A device seen while searching. likely = it looks like a Lights App controller. */
+data class Found(val address: String, val name: String, val rssi: Int, val likely: Boolean)
 
 @SuppressLint("MissingPermission")
 class Lights(private val ctx: Context, private val scope: CoroutineScope) {
@@ -152,7 +153,7 @@ class Lights(private val ctx: Context, private val scope: CoroutineScope) {
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
         scanner.startScan(null, settings, scanCb)
         scanJob = scope.launch {
-            delay(12_000)
+            delay(25_000)
             stopScan()
         }
     }
@@ -171,11 +172,25 @@ class Lights(private val ctx: Context, private val scope: CoroutineScope) {
 
     private val scanCb = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
-            val name = result.scanRecord?.deviceName ?: result.device.name ?: return
-            if (!name.startsWith("LED-")) return
-            val f = Found(result.device.address, name, result.rssi)
+            add(result)
+        }
+
+        override fun onBatchScanResults(results: MutableList<ScanResult>) {
+            results.forEach { add(it) }
+        }
+
+        private fun add(result: ScanResult) {
+            val rec = result.scanRecord
+            val address = result.device.address
+            val previous = _found.value.firstOrNull { it.address == address }
+            val name = rec?.deviceName ?: result.device.name ?: previous?.name?.takeIf { !it.startsWith("Unnamed") }
+            val hasService = rec?.serviceUuids?.any { it.uuid == Proto.SERVICE } == true
+            val likely = previous?.likely == true || hasService ||
+                (name != null && (name.startsWith("LED-", ignoreCase = true) || name.contains("light", ignoreCase = true)))
+            val f = Found(address, name ?: "Unnamed device ($address)", result.rssi, likely)
             _found.update { list ->
-                (list.filterNot { it.address == f.address } + f).sortedByDescending { it.rssi }
+                (list.filterNot { it.address == address } + f)
+                    .sortedWith(compareByDescending<Found> { it.likely }.thenByDescending { it.rssi })
             }
         }
 

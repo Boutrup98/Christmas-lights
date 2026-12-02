@@ -4,7 +4,10 @@ import android.Manifest
 import android.app.Application
 import android.app.TimePickerDialog
 import android.bluetooth.BluetoothAdapter
+import android.content.Context
 import android.content.Intent
+import android.location.LocationManager
+import android.provider.Settings
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -74,6 +77,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -142,18 +146,43 @@ fun App(vm: LightsViewModel = viewModel()) {
     val lights = vm.lights
     val perms = remember {
         if (Build.VERSION.SDK_INT >= 31) {
+            arrayOf(
+                Manifest.permission.BLUETOOTH_SCAN,
+                Manifest.permission.BLUETOOTH_CONNECT,
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+            )
+        } else {
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+    }
+    // Location is asked for but not required on Android 12+; Bluetooth itself is.
+    val required = remember {
+        if (Build.VERSION.SDK_INT >= 31) {
             arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
         } else {
             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
         }
     }
-    fun hasPerms() = perms.all { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
+    fun hasPerms() = required.all { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
 
     var granted by remember { mutableStateOf(hasPerms()) }
     var btOn by remember { mutableStateOf(lights.bluetoothOn) }
+    var scanAfterPerms by remember { mutableStateOf(false) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         granted = hasPerms()
         btOn = lights.bluetoothOn
+        if (scanAfterPerms && granted) lights.startScan()
+        scanAfterPerms = false
+    }
+    val findLights = {
+        val missing = perms.any { ContextCompat.checkSelfPermission(ctx, it) != PackageManager.PERMISSION_GRANTED }
+        if (missing) {
+            scanAfterPerms = true
+            permLauncher.launch(perms)
+        } else {
+            lights.startScan()
+        }
     }
     val btLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         btOn = lights.bluetoothOn
@@ -211,7 +240,7 @@ fun App(vm: LightsViewModel = viewModel()) {
                         btLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
                     }) { Text("Turn on Bluetooth") }
                 }
-                s.conn != Conn.Connected -> ConnectPanel(s, found, scanning, lights)
+                s.conn != Conn.Connected -> ConnectPanel(s, found, scanning, lights, findLights)
                 else -> Controls(s, lights)
             }
         }
@@ -234,14 +263,30 @@ fun Panel(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-fun ConnectPanel(s: LightState, found: List<Found>, scanning: Boolean, lights: Lights) {
+fun ConnectPanel(s: LightState, found: List<Found>, scanning: Boolean, lights: Lights, onFind: () -> Unit) {
+    val ctx = LocalContext.current
+    var showAll by remember { mutableStateOf(false) }
+    val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+    val locationOn = LocationManagerCompat.isLocationEnabled(lm)
+    val likely = found.filter { it.likely }
+    val others = found.filterNot { it.likely }
+
     Panel {
         Text(
-            "Close the Lights App first. The controller only accepts one connection at a time.",
+            "Close the Lights App first. If it's connected to the lights, they stay hidden from other apps.",
             color = Dim, fontSize = 13.sp,
         )
+        if (!locationOn) {
+            Text(
+                "Your phone's Location is off. Many phones only find Bluetooth lights with Location on.",
+                color = Err, fontSize = 13.sp,
+            )
+            OutlinedButton(onClick = {
+                ctx.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            }) { Text("Turn on Location") }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { lights.startScan() }, enabled = !scanning) {
+            Button(onClick = onFind, enabled = !scanning) {
                 Text(if (scanning) "Searching…" else "Find lights")
             }
             val address = s.address
@@ -252,23 +297,50 @@ fun ConnectPanel(s: LightState, found: List<Found>, scanning: Boolean, lights: L
         if (s.conn == Conn.Connecting || scanning) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
-        found.forEach { f ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF1B3528))
-                    .clickable { lights.connect(f.address, f.name) }
-                    .padding(horizontal = 14.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(f.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = Ink)
-                Text(signal(f.rssi), color = Dim, fontSize = 13.sp)
+        likely.forEach { f -> DeviceRow(f, highlight = true) { lights.connect(f.address, f.name) } }
+
+        if (found.isNotEmpty()) {
+            Text(
+                if (likely.isEmpty()) "No lights recognised yet, but ${found.size} Bluetooth devices are nearby."
+                else "${found.size} Bluetooth devices nearby.",
+                color = Dim, fontSize = 13.sp,
+            )
+        }
+        if (others.isNotEmpty()) {
+            TextButton(onClick = { showAll = !showAll }, contentPadding = PaddingValues(0.dp)) {
+                Text(if (showAll) "Hide other devices" else "Show all nearby devices (${others.size})")
+            }
+            if (showAll) {
+                Text(
+                    "Your lights may show without a name. Try the one with the strongest signal while standing next to the lights.",
+                    color = Dim, fontSize = 13.sp,
+                )
+                others.forEach { f -> DeviceRow(f, highlight = false) { lights.connect(f.address, f.name) } }
             }
         }
-        if (!scanning && found.isEmpty() && s.conn == Conn.Disconnected) {
-            Text("Tap Find lights. Your controller shows up as LED-4-02-….", color = Dim, fontSize = 13.sp)
+        if (!scanning && likely.isEmpty() && s.conn == Conn.Disconnected) {
+            Text(
+                "Not showing up? Force-stop the Lights App (Settings, Apps, Lights App, Force stop), " +
+                    "unplug the lights for 10 seconds, then plug them in and tap Find lights while standing close.",
+                color = Dim, fontSize = 13.sp,
+            )
         }
+    }
+}
+
+@Composable
+fun DeviceRow(f: Found, highlight: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (highlight) Color(0xFF3A2A0D) else Color(0xFF1B3528))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(f.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = if (highlight) Warm else Ink)
+        Text(signal(f.rssi), color = Dim, fontSize = 13.sp)
     }
 }
 
