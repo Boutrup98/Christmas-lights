@@ -2,7 +2,11 @@ name: Build APK
 
 on:
   push:
+    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -18,7 +22,14 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk ChristmasLights.apk
       - uses: actions/upload-artifact@v4
         with:
           name: christmas-lights-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: ChristmasLights.apk
+      - name: Publish download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest ChristmasLights.apk --title "Christmas Lights app" --notes "Download ChristmasLights.apk below and open it on your Android phone."
