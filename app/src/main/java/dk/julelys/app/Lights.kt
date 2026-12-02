@@ -408,6 +408,51 @@ class Lights(private val ctx: Context, private val scope: CoroutineScope) {
         refresh()
     }
 
+    // ---------- live effects (driven from the phone) ----------
+
+    // Only the newest level matters: if Bluetooth is slower than the effect, old levels are skipped.
+    private val liveLevel = MutableStateFlow<Int?>(null)
+
+    init {
+        scope.launch {
+            liveLevel.collect { level ->
+                if (level != null) {
+                    val done = CompletableDeferred<Unit>()
+                    ops.trySend {
+                        try {
+                            write(Proto.brightness(level))
+                        } finally {
+                            done.complete(Unit)
+                        }
+                    }
+                    done.await()
+                }
+            }
+        }
+    }
+
+    /** Switch the lights to steady light so the phone can drive the brightness. */
+    fun beginLive() {
+        if (!_state.value.on) {
+            _state.update { it.copy(on = true) }
+            send(Proto.power(true, _state.value.timersOn))
+        }
+        send(Proto.mode(0x40))
+    }
+
+    fun live(level: Int) {
+        liveLevel.value = level.coerceIn(Proto.MIN_BRIGHTNESS, Proto.MAX_BRIGHTNESS)
+    }
+
+    /** Put back the effect and brightness that were set before. */
+    fun endLive() {
+        liveLevel.value = null
+        send(Proto.mode(_state.value.mode))
+        send(Proto.brightness(_state.value.brightness))
+    }
+
+    fun notify(text: String) = msg(text)
+
     fun clearMessage() = _state.update { it.copy(message = null) }
 
     private fun msg(text: String) = _state.update { it.copy(message = text) }

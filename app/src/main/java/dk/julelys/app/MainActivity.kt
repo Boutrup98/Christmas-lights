@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -56,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -73,6 +75,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -109,7 +112,9 @@ private val MODES = listOf(
 
 class LightsViewModel(app: Application) : AndroidViewModel(app) {
     val lights = Lights(app, viewModelScope)
+    val fx = LiveEffects(lights, viewModelScope)
     override fun onCleared() {
+        fx.stop()
         lights.disconnect()
     }
 }
@@ -241,7 +246,7 @@ fun App(vm: LightsViewModel = viewModel()) {
                     }) { Text("Turn on Bluetooth") }
                 }
                 s.conn != Conn.Connected -> ConnectPanel(s, found, scanning, lights, findLights)
-                else -> Controls(s, lights)
+                else -> Controls(s, lights, vm.fx)
             }
         }
     }
@@ -351,7 +356,7 @@ private fun signal(rssi: Int) = when {
 }
 
 @Composable
-fun Controls(s: LightState, lights: Lights) {
+fun Controls(s: LightState, lights: Lights, fx: LiveEffects) {
     // Power
     Panel {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -372,7 +377,10 @@ fun Controls(s: LightState, lights: Lights) {
                     .clip(CircleShape)
                     .background(if (s.on) Warm else Color(0xFF1B3528))
                     .border(2.dp, if (s.on) Warm else Line, CircleShape)
-                    .clickable { lights.setPower(!s.on) },
+                    .clickable {
+                        if (s.on) fx.stop()
+                        lights.setPower(!s.on)
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -395,7 +403,10 @@ fun Controls(s: LightState, lights: Lights) {
             value = v,
             onValueChange = { v = it },
             valueRange = Proto.MIN_BRIGHTNESS.toFloat()..Proto.MAX_BRIGHTNESS.toFloat(),
-            onValueChangeFinished = { lights.setBrightness(v.roundToInt()) },
+            onValueChangeFinished = {
+                fx.stop()
+                lights.setBrightness(v.roundToInt())
+            },
         )
     }
 
@@ -409,6 +420,7 @@ fun Controls(s: LightState, lights: Lights) {
                     FilterChip(
                         selected = selected,
                         onClick = {
+                            fx.stop()
                             val next = if (s.mode == Proto.ALL) bit else (s.mode xor bit)
                             lights.setMode(if (next == 0) Proto.ALL else next)
                         },
@@ -421,12 +433,17 @@ fun Controls(s: LightState, lights: Lights) {
         }
         FilterChip(
             selected = s.mode == Proto.ALL,
-            onClick = { lights.setMode(Proto.ALL) },
+            onClick = {
+                fx.stop()
+                lights.setMode(Proto.ALL)
+            },
             label = { Text("All effects, rotating") },
             modifier = Modifier.fillMaxWidth(),
         )
         Text("Tap several to have the lights cycle between them.", color = Dim, fontSize = 13.sp)
     }
+
+    LivePanel(fx, lights)
 
     // Timers
     Panel {
@@ -463,7 +480,10 @@ fun Controls(s: LightState, lights: Lights) {
             OutlinedButton(onClick = { lights.refresh() }, modifier = Modifier.weight(1f)) { Text("Re-read") }
             OutlinedButton(onClick = { confirm = true }, modifier = Modifier.weight(1f)) { Text("Defaults") }
         }
-        TextButton(onClick = { lights.disconnect() }) { Text("Disconnect") }
+        TextButton(onClick = {
+            fx.stop()
+            lights.disconnect()
+        }) { Text("Disconnect") }
     }
     if (confirm) {
         AlertDialog(
@@ -478,6 +498,80 @@ fun Controls(s: LightState, lights: Lights) {
             },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+fun LivePanel(fx: LiveEffects, lights: Lights) {
+    val ctx = LocalContext.current
+    val active by fx.active.collectAsState()
+    val meter by fx.meter.collectAsState()
+    val view = LocalView.current
+    DisposableEffect(active) {
+        view.keepScreenOn = active != null
+        onDispose { view.keepScreenOn = false }
+    }
+    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) fx.start(Fx.Music) else lights.notify("Music sync needs access to the microphone.")
+    }
+
+    Panel {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Live effects", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Ink)
+            if (active != null) TextButton(onClick = { fx.stop() }) { Text("Stop") }
+        }
+        Text(
+            "Extra effects the Lights App doesn't have. Your phone drives them, so they run while this app is open, and the screen stays on.",
+            color = Dim, fontSize = 13.sp,
+        )
+        Fx.entries.chunked(2).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { e ->
+                    FilterChip(
+                        selected = active == e,
+                        onClick = {
+                            when {
+                                active == e -> fx.stop()
+                                e != Fx.Music -> fx.start(e)
+                                ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
+                                    PackageManager.PERMISSION_GRANTED -> fx.start(Fx.Music)
+                                else -> micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        },
+                        label = { Text(e.label) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (row.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+        val current = active
+        if (current != null) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(Color(0xFF1B3528))
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(meter.coerceIn(0.02f, 1f))
+                        .fillMaxHeight()
+                        .background(Warm)
+                )
+            }
+            if (current == Fx.Music) {
+                var v by remember { mutableFloatStateOf(fx.sensitivity) }
+                Text("Sensitivity", color = Ink, fontSize = 14.sp)
+                Slider(value = v, onValueChange = { v = it; fx.sensitivity = it }, valueRange = 0.4f..2.5f)
+                Text("Put the phone near the speaker. Turn sensitivity up for quiet music.", color = Dim, fontSize = 13.sp)
+            } else {
+                var v by remember { mutableFloatStateOf(fx.speed) }
+                Text("Speed", color = Ink, fontSize = 14.sp)
+                Slider(value = v, onValueChange = { v = it; fx.speed = it }, valueRange = 0.3f..3f)
+            }
+        }
     }
 }
 
