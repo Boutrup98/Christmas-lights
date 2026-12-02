@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.ChristmasLights" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/pine</item>
+        <item name="android:statusBarColor">@color/pine</item>
+        <item name="android:navigationBarColor">@color/pine</item>
+    </style>
+</resources>

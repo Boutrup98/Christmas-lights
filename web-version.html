@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b1a14">
+<title>Christmas Lights</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+/*
+VOICE: warm, quiet evening at home; a remote that just works
+IDEA: the light string itself is the display — what you set is what it shows
+PICTURE: a swag of glowing bulbs across the top, previewing mode + brightness live
+COLOUR/TYPE: pine-night green ground, warm amber bulbs, one red accent; Sora
+LAYOUT: one column, big power button, then brightness, modes, timers
+*/
+:root{color-scheme:dark;--bg:#0b1a14;--card:#12261d;--line:#21402f;--ink:#f3efe4;--dim:#9fb3a7;--warm:#ffc56b;--red:#e5484d}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:radial-gradient(120% 60% at 50% 0,#173528 0,var(--bg) 60%) fixed;color:var(--ink);font:16px/1.5 Sora,system-ui,sans-serif;overflow-x:clip}
+main{max-width:520px;margin:0 auto;padding:0 16px 48px}
+h1{font-size:28px;line-height:1.1;margin:4px 0 2px}
+h2{font-size:17px;margin:0 0 12px}
+.sub{color:var(--dim);font-size:14px;margin:0}
+.string{position:relative;height:150px;margin:0 -16px}
+.string svg{position:absolute;inset:0;width:100%;height:100%}
+.bulb{transition:opacity .25s}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin-top:14px}
+.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+button{font:inherit;color:var(--ink);background:#1b3528;border:1px solid var(--line);border-radius:12px;min-height:44px;padding:8px 14px;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:3px solid var(--warm);outline-offset:2px}
+button:disabled{opacity:.45;cursor:default}
+.primary{background:var(--warm);color:#2a1a00;border:0;font-weight:700}
+.power{width:96px;height:96px;border-radius:50%;font-size:15px;font-weight:700;background:#1b3528;border:2px solid var(--line)}
+.power.on{background:var(--warm);color:#2a1a00;border-color:var(--warm);box-shadow:0 0 40px #ffc56b66}
+.status{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:14px}
+.dot{width:10px;height:10px;border-radius:50%;background:#556}
+.dot.ok{background:#4ade80}.dot.busy{background:var(--warm)}
+input[type=range]{width:100%;accent-color:var(--warm);height:44px}
+.modes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.modes button{text-align:left;font-size:14px}
+.modes button[aria-pressed=true]{background:#3a2a0d;border-color:var(--warm);color:var(--warm)}
+.modes .all{grid-column:1/-1}
+.timer{display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap}
+.timer input[type=time]{font:inherit;font-size:16px;background:#0e1f17;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:8px;min-height:44px}
+.switch{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}
+.switch input{width:24px;height:24px;accent-color:var(--warm)}
+.note{color:var(--dim);font-size:13px;margin:10px 0 0}
+.err{color:#ffb4b4;background:#3a1416;border-radius:12px;padding:12px;margin-top:14px;font-size:14px;display:none}
+.locked{opacity:.5;pointer-events:none}
+@media (prefers-reduced-motion:reduce){.bulb{transition:none}}
+</style>
+</head>
+<body>
+<div class="string"><svg id="svg" aria-hidden="true"></svg></div>
+<main>
+  <h1>Christmas lights</h1>
+  <p class="sub" id="devname">Not connected</p>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <div class="status"><span class="dot" id="dot"></span><span id="stat">Tap Connect and pick your lights (LED-…)</span></div>
+      <button class="primary" id="connect">Connect</button>
+    </div>
+    <p class="note">Close the Lights App first — the controller only accepts one connection at a time.</p>
+  </div>
+  <div class="err" id="err"></div>
+
+  <div id="ctl" class="locked">
+    <div class="card row" style="justify-content:space-between">
+      <div>
+        <h2 style="margin:0">Power</h2>
+        <p class="sub" id="powtxt">–</p>
+      </div>
+      <button class="power" id="power" aria-pressed="false">OFF</button>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between"><h2 style="margin:0">Brightness</h2><span id="bval" class="sub">–</span></div>
+      <input type="range" id="bright" min="10" max="99" value="99" aria-label="Brightness">
+    </div>
+
+    <div class="card">
+      <h2>Effect</h2>
+      <div class="modes" id="modes"></div>
+      <p class="note">Tap several to have the lights cycle between them.</p>
+    </div>
+
+    <div class="card">
+      <div class="switch"><h2 style="margin:0">Daily timer</h2><input type="checkbox" id="timeron" aria-label="Use timers"></div>
+      <p class="note" style="margin:0 0 12px">When on, the lights only shine inside these times. Your phone's clock is sent to the controller each time you connect.</p>
+      <div id="timers"></div>
+      <div class="row"><button id="savetimers">Save timers</button><span class="sub" id="tsaved"></span></div>
+    </div>
+
+    <div class="card row">
+      <button id="refresh">Re-read state</button>
+      <button id="defaults">Restore defaults</button>
+      <button id="disconnect">Disconnect</button>
+    </div>
+  </div>
+</main>
+
+<script>
+{
+const SVC='0000fff0-0000-1000-8000-00805f9b34fb',WR='0000fff1-0000-1000-8000-00805f9b34fb',NT='0000fff4-0000-1000-8000-00805f9b34fb';
+const MODES=[['Stay on',0x40],['Fast twinkling',0x20],['Fade away',0x10],['Twinkling in phase',0x08],['Fade away in phase',0x04],['Phasing',0x02],['Wave',0x01]];
+const ALL=0x7F;
+const $=id=>document.getElementById(id);
+let dev=null,wch=null,queue=Promise.resolve();
+const st={on:false,timers:false,bright:99,mode:ALL,t:[['00:00','00:00'],['00:00','00:00'],['00:00','00:00']]};
+
+/* ---------- picture: the light string ---------- */
+const N=18,svg=$('svg');
+function drawString(){
+  const W=svg.clientWidth||400,H=svg.clientHeight||150;
+  let wire='',bulbs='';
+  for(let i=0;i<N;i++){
+    const x=W*(i+.5)/N, y=30+Math.sin(Math.PI*((i+.5)/N))*70+((i%2)?6:0);
+    bulbs+=`<g><circle class="bulb" data-i="${i}" cx="${x}" cy="${y+14}" r="16" fill="url(#glow)"/><rect x="${x-3.5}" y="${y}" width="7" height="6" rx="1.5" fill="#2d4a3b"/><ellipse class="bulb core" data-i="${i}" cx="${x}" cy="${y+14}" rx="5.5" ry="8" fill="#ffd894"/></g>`;
+  }
+  const pts=[];for(let i=0;i<=40;i++){const t=i/40;pts.push(`${W*t},${30+Math.sin(Math.PI*t)*70+3}`)}
+  wire=`<polyline points="${pts.join(' ')}" fill="none" stroke="#2d4a3b" stroke-width="2"/>`;
+  svg.innerHTML=`<defs><radialGradient id="glow"><stop offset="0" stop-color="#ffc56b" stop-opacity=".9"/><stop offset="1" stop-color="#ffc56b" stop-opacity="0"/></radialGradient></defs>${wire}${bulbs}`;
+}
+const ro=new ResizeObserver(drawString);ro.observe(svg);
+
+const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+let tick=0;
+function level(mode,i,t){
+  const odd=i%2, s=Math.sin, P=Math.PI;
+  switch(mode){
+    case 0x40:return 1;
+    case 0x20:return ((t*4|0)+odd)%2?1:.08;
+    case 0x10:return .15+.85*Math.abs(s(t*1.2+odd*P/2));
+    case 0x08:return (t*1.5|0)%2?1:.08;
+    case 0x04:return .15+.85*Math.abs(s(t*1.2));
+    case 0x02:return odd? .5+.5*s(t*2):.5-.5*s(t*2);
+    case 0x01:return .2+.8*Math.max(0,s(t*3-i*.5));
+  }return 1;
+}
+function animate(){
+  tick+=1/30;
+  const sel=MODES.map(m=>m[1]).filter(b=>st.mode&b);
+  const cur=sel.length?sel[Math.floor(tick/4)%sel.length]:0x40;
+  const br=st.bright/99;
+  document.querySelectorAll('.bulb').forEach(el=>{
+    const i=+el.dataset.i;
+    const v=!dev||!st.on?.06:(still?1:level(cur,i,tick))*(.25+.75*br);
+    el.style.opacity=el.classList.contains('core')?Math.max(.12,v):v;
+  });
+}
+setInterval(animate,33);
+
+/* ---------- protocol ---------- */
+const hm=s=>s.split(':').map(Number);
+function timerBytes(){return st.t.flatMap(([a,b])=>[...hm(a),...hm(b)])}
+function themeMode(m){m&=ALL;if(!m||m===ALL)return[0x01,0x80];return[0x03,m]}
+const cmd={
+  clock:()=>{const d=new Date();return[0,0,3,d.getHours(),d.getMinutes(),d.getSeconds()]},
+  query:()=>[2,0,0],
+  power:(on,tm)=>[1,1,1,(on?1:0)|(tm?2:0)],
+  bright:l=>[3,1,1,l],
+  mode:m=>[5,1,2,...themeMode(m)],
+  timers:()=>[4,1,12,...timerBytes()],
+  defaults:()=>[7,1,7,2,0x63,0x12,0,0x17,0x3b,1]
+};
+function send(bytes){
+  queue=queue.then(async()=>{
+    if(!wch)throw new Error('Not connected');
+    const data=new Uint8Array(bytes);
+    if(wch.writeValueWithResponse)await wch.writeValueWithResponse(data);else await wch.writeValue(data);
+  }).catch(e=>showErr('Could not send to the lights: '+e.message));
+  return queue;
+}
+function onNotify(e){
+  const d=new Uint8Array(e.target.value.buffer);
+  if(d.length===5){const s=d[3];st.on=!(s===0||s===2);st.timers=s>1}
+  else if(d.length===18){
+    st.bright=Math.min(99,Math.max(10,d[3]));
+    const p=n=>String(Math.min(n,99)).padStart(2,'0');
+    for(let k=0;k<3;k++){const o=4+k*4;st.t[k]=[`${p(Math.min(d[o],23))}:${p(Math.min(d[o+1],59))}`,`${p(Math.min(d[o+2],23))}:${p(Math.min(d[o+3],59))}`]}
+    st.mode=d[16]===1?ALL:((d[17]&ALL)||ALL);
+    renderTimers();
+  }
+  render();
+}
+
+/* ---------- connection ---------- */
+function setStatus(txt,cls){$('stat').textContent=txt;$('dot').className='dot '+(cls||'')}
+function showErr(m){const e=$('err');e.textContent=m;e.style.display=m?'block':'none'}
+async function connect(){
+  showErr('');
+  if(!navigator.bluetooth){showErr('This browser can’t use Bluetooth. Open this page in Chrome on Android (or Chrome/Edge on a computer). On iPhone, use the Bluefy browser app.');return}
+  try{
+    dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'LED-'},{services:[SVC]}],optionalServices:[SVC]});
+    dev.addEventListener('gattserverdisconnected',onDrop);
+    await gattConnect();
+  }catch(e){
+    if(e.name!=='NotFoundError')showErr(e.message);
+    setStatus('Not connected');
+  }
+}
+async function gattConnect(){
+  setStatus('Connecting…','busy');
+  const srv=await dev.gatt.connect();
+  const svc=await srv.getPrimaryService(SVC);
+  wch=await svc.getCharacteristic(WR);
+  const n=await svc.getCharacteristic(NT);
+  n.addEventListener('characteristicvaluechanged',onNotify);
+  await n.startNotifications();
+  $('devname').textContent=dev.name||'Lights';
+  setStatus('Connected','ok');
+  $('connect').textContent='Reconnect';
+  $('ctl').classList.remove('locked');
+  try{localStorage.setItem('lastName',dev.name||'')}catch(_){}
+  await send(cmd.clock());await send(cmd.query());
+}
+let manual=false;
+async function onDrop(){
+  wch=null;setStatus('Connection lost','');
+  $('ctl').classList.add('locked');render();
+  if(manual){manual=false;setStatus('Disconnected');return}
+  for(let i=0;i<3&&dev;i++){
+    await new Promise(r=>setTimeout(r,1500));
+    try{await gattConnect();return}catch(_){}
+  }
+  setStatus('Out of reach — tap Reconnect');
+}
+
+/* ---------- UI ---------- */
+$('modes').innerHTML=MODES.map(([n,b])=>`<button data-b="${b}" aria-pressed="false">${n}</button>`).join('')+`<button class="all" data-b="${ALL}" aria-pressed="false">All effects, rotating</button>`;
+let modeTimer;
+$('modes').addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b)return;
+  const bit=+b.dataset.b;
+  if(bit===ALL||st.mode===ALL)st.mode=bit;
+  else{st.mode^=bit;if(!st.mode)st.mode=ALL}
+  render();tick=0;
+  clearTimeout(modeTimer);modeTimer=setTimeout(()=>send(cmd.mode(st.mode)),250);
+});
+$('power').onclick=()=>{st.on=!st.on;render();send(cmd.power(st.on,st.timers))};
+$('timeron').onchange=e=>{st.timers=e.target.checked;send(cmd.power(st.on,st.timers));render()};
+let bTimer;
+$('bright').oninput=e=>{st.bright=+e.target.value;render();clearTimeout(bTimer);bTimer=setTimeout(()=>send(cmd.bright(st.bright)),120)};
+function renderTimers(){
+  $('timers').innerHTML=st.t.map(([a,b],k)=>`<div class="timer"><span class="sub" style="width:64px">Timer ${k+1}</span><input type="time" id="ts${k}" value="${a}" aria-label="Timer ${k+1} start"><span class="sub">to</span><input type="time" id="te${k}" value="${b}" aria-label="Timer ${k+1} end"></div>`).join('');
+}
+$('savetimers').onclick=async()=>{
+  for(let k=0;k<3;k++)st.t[k]=[$('ts'+k).value||'00:00',$('te'+k).value||'00:00'];
+  await send(cmd.clock());await send(cmd.timers());
+  $('tsaved').textContent='Saved';setTimeout(()=>$('tsaved').textContent='',2000);
+};
+$('refresh').onclick=async()=>{await send(cmd.clock());await send(cmd.query())};
+$('defaults').onclick=async()=>{
+  const b=$('defaults');
+  if(b.dataset.armed){delete b.dataset.armed;b.textContent='Restore defaults';await send(cmd.defaults());await send(cmd.query());}
+  else{b.dataset.armed=1;b.textContent='Tap again to confirm';setTimeout(()=>{delete b.dataset.armed;b.textContent='Restore defaults'},3000)}
+};
+$('disconnect').onclick=()=>{manual=true;if(dev&&dev.gatt.connected)dev.gatt.disconnect();dev=null;wch=null;$('connect').textContent='Connect';$('devname').textContent='Not connected';$('ctl').classList.add('locked');render()};
+$('connect').onclick=connect;
+
+function render(){
+  const p=$('power');p.classList.toggle('on',st.on);p.textContent=st.on?'ON':'OFF';p.setAttribute('aria-pressed',st.on);
+  $('powtxt').textContent=!dev?'–':st.on?(st.timers?'On, following timers':'On'):'Off';
+  $('bright').value=st.bright;$('bval').textContent=Math.round((st.bright-10)/89*100)+'%';
+  $('timeron').checked=st.timers;
+  document.querySelectorAll('#modes button').forEach(b=>{const bit=+b.dataset.b;b.setAttribute('aria-pressed',bit===ALL?st.mode===ALL:(st.mode!==ALL&&!!(st.mode&bit)))});
+}
+renderTimers();render();
+try{const n=localStorage.getItem('lastName');if(n)$('devname').textContent='Last used: '+n}catch(_){}
+}
+</script>
+</body>
+</html>
